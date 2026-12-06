@@ -1,109 +1,119 @@
 <!doctype html>
 <html lang="id">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>LINTAS API Bridge</title>
-<style>
-  body{font:14px Arial,sans-serif;margin:0;padding:16px;background:#f3f6fa;color:#102544}
-  #panel{max-width:680px;margin:12px auto;padding:18px 20px;background:#fff;border:1px solid #d8e0eb;border-radius:12px;box-shadow:0 4px 18px #10254412}
-  h2{font-size:17px;margin:0 0 10px}
-  #state{font-weight:700;color:#9a6700}
-  pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f6f8fb;padding:10px;border-radius:8px;font-size:12px}
-  small{color:#64748b}
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>LINTAS API Bridge</title>
 </head>
 <body>
-<div id="panel">
-  <h2>LINTAS API Bridge</h2>
-  <div id="state">BRIDGE BUILD 2026-11-04-DIAG-01 — halaman berhasil dimuat.</div>
-  <pre id="detail">Menunggu PING dari GitHub Pages…</pre>
-  <small>Halaman ini memang hanya untuk pengujian koneksi. Jangan tutup sebelum mencatat hasilnya.</small>
-</div>
 <script>
 (function () {
   'use strict';
-  var BUILD = '2026-11-04-DIAG-01';
-  var ALLOWED_ORIGIN = 'https://dpmdtala.github.io';
+
+  // Harus sama persis dengan origin GitHub Pages aplikasi LINTAS.
+  var GITHUB_ORIGIN = 'https://dpmdtala.github.io';
   var ALLOWED = new Set([
-    'login','logout','getInitialData','getOfficialStatuses','getPublicPageUrl',
-    'getServerClock','listIncoming','listOutgoing','listVisitorsForFrontOffice',
-    'saveIncoming','saveOfficialStatus','saveOutgoing','getScanUrl',
-    'updateIncomingStatus','getIncomingSummaryForSiap',
-    'getDailyIncomingSummaryForSiap','sendIncomingSummaryToSiap',
-    'getIkmQuarterlyReport','generateIkmAnalysis'
+    'login','logout','getInitialData','getOfficialStatuses',
+    'getPublicPageUrl','getServerClock','listIncoming','listOutgoing',
+    'listVisitorsForFrontOffice','saveIncoming','saveOfficialStatus',
+    'saveOutgoing','getScanUrl','updateIncomingStatus',
+    'getIncomingSummaryForSiap','getDailyIncomingSummaryForSiap',
+    'sendIncomingSummaryToSiap','getIkmQuarterlyReport',
+    'generateIkmAnalysis'
   ]);
-  var state = document.getElementById('state');
-  var detail = document.getElementById('detail');
 
-  function show(message, extra) {
-    state.textContent = message;
-    if (extra !== undefined) detail.textContent = String(extra);
-  }
-  function send(target, origin, payload) {
-    target.postMessage(payload, origin);
-  }
-  function reply(target, origin, id, ok, value) {
-    send(target, origin, {
-      channel:'LINTAS_BRIDGE_V1', id:id, ok:ok,
-      result:ok ? value : undefined,
-      error:ok ? undefined : String(value && value.message || value || 'Permintaan gagal')
-    });
+  var acknowledged = false;
+  var readyTimer = null;
+  var readyCount = 0;
+
+  function post(target, origin, data) {
+    target.postMessage(data, origin);
   }
 
-  window.addEventListener('error', function (e) {
-    show('BRIDGE JAVASCRIPT ERROR', e.message || 'Kesalahan JavaScript tidak diketahui');
-  });
+  function announceReady() {
+    if (acknowledged) return;
+    try {
+      // Kirim langsung ke top-level GitHub Pages, bukan hanya window.parent.
+      // HtmlService dapat menempatkan Bridge di iframe bersarang.
+      post(window.top, GITHUB_ORIGIN, {
+        channel: 'LINTAS_BRIDGE_READY',
+        build: '2026-12-06-TOPFRAME-HANDSHAKE-03',
+        count: ++readyCount
+      });
+    } catch (err) {
+      // Percobaan berikutnya akan mengulang pengiriman READY.
+    }
+  }
 
   window.addEventListener('message', function (ev) {
-    if (ev.source !== window.parent) return;
+    // Hanya halaman GitHub Pages utama yang boleh mengirim perintah.
+    if (ev.source !== window.top || ev.origin !== GITHUB_ORIGIN) return;
     var m = ev.data;
     if (!m || typeof m !== 'object') return;
 
-    if (ev.origin !== ALLOWED_ORIGIN) {
-      show('ORIGIN TIDAK COCOK', 'Origin diterima: ' + ev.origin + '\nOrigin yang diizinkan: ' + ALLOWED_ORIGIN);
-      try {
-        send(ev.source, ev.origin, {
-          channel:'LINTAS_BRIDGE_DIAGNOSTIC', build:BUILD,
-          receivedOrigin:ev.origin, expectedOrigin:ALLOWED_ORIGIN
-        });
-      } catch (ignore) {}
+    if (m.channel === 'LINTAS_BRIDGE_ACK') {
+      acknowledged = true;
+      if (readyTimer) {
+        clearInterval(readyTimer);
+        readyTimer = null;
+      }
       return;
     }
 
+    // PING memungkinkan frontend meminta READY ulang bila perlu.
     if (m.channel === 'LINTAS_BRIDGE_PING') {
-      show('PING DITERIMA — BRIDGE SIAP', 'Build: ' + BUILD + '\nOrigin GitHub: ' + ev.origin + '\nWaktu: ' + new Date().toISOString());
-      send(ev.source, ev.origin, {channel:'LINTAS_BRIDGE_READY', build:BUILD, nonce:m.nonce || null});
+      announceReady();
       return;
     }
 
-    if (m.channel !== 'LINTAS_BRIDGE_V1' || typeof m.id !== 'string' ||
-        !ALLOWED.has(m.fn) || !Array.isArray(m.args)) return;
+    if (m.channel !== 'LINTAS_BRIDGE_V1' ||
+        typeof m.id !== 'string' ||
+        !ALLOWED.has(m.fn) ||
+        !Array.isArray(m.args)) return;
 
-    if (m.args.length > 8) return reply(ev.source, ev.origin, m.id, false, 'Jumlah argumen tidak valid.');
+    if (m.args.length > 8) {
+      return post(ev.source, ev.origin, {
+        channel: 'LINTAS_BRIDGE_V1', id: m.id, ok: false,
+        error: 'Jumlah argumen tidak valid.'
+      });
+    }
 
     try {
       if (typeof google === 'undefined' || !google.script || !google.script.run) {
-        return reply(ev.source, ev.origin, m.id, false, 'google.script.run tidak tersedia pada halaman Bridge.');
+        throw new Error('google.script.run tidak tersedia pada halaman Bridge. Periksa apakah URL /exec?page=bridge membuka Web App Apps Script yang benar.');
       }
+
       var runner = google.script.run
-        .withSuccessHandler(function (value) { reply(ev.source, ev.origin, m.id, true, value); })
-        .withFailureHandler(function (error) { reply(ev.source, ev.origin, m.id, false, error); });
-      if (typeof runner[m.fn] !== 'function') {
-        return reply(ev.source, ev.origin, m.id, false, 'Fungsi backend tidak ditemukan: ' + m.fn);
+        .withSuccessHandler(function (value) {
+          post(ev.source, ev.origin, {
+            channel: 'LINTAS_BRIDGE_V1', id: m.id, ok: true, result: value
+          });
+        })
+        .withFailureHandler(function (error) {
+          post(ev.source, ev.origin, {
+            channel: 'LINTAS_BRIDGE_V1', id: m.id, ok: false,
+            error: String(error && error.message || error || 'Permintaan gagal')
+          });
+        });
+
+      var fn = runner[m.fn];
+      if (typeof fn !== 'function') {
+        throw new Error('Fungsi backend tidak ditemukan: ' + m.fn);
       }
-      runner[m.fn](...m.args);
+      fn.apply(runner, m.args);
     } catch (error) {
-      reply(ev.source, ev.origin, m.id, false, error);
+      post(ev.source, ev.origin, {
+        channel: 'LINTAS_BRIDGE_V1', id: m.id, ok: false,
+        error: String(error && error.message || error)
+      });
     }
   });
 
-  // READY awal untuk kasus listener GitHub sudah aktif sebelum iframe selesai dimuat.
-  try {
-    send(window.parent, ALLOWED_ORIGIN, {channel:'LINTAS_BRIDGE_READY', build:BUILD, initial:true});
-  } catch (e) {
-    show('HALAMAN AKTIF, READY AWAL GAGAL', e.message || e);
-  }
+  // Kirim segera, lalu ulangi setiap 700 ms sampai ACK diterima.
+  // Tidak dihentikan berdasarkan jumlah percobaan agar tidak timeout saat
+  // GitHub Pages selesai memuat lebih lambat daripada iframe Apps Script.
+  announceReady();
+  readyTimer = setInterval(announceReady, 700);
 })();
 </script>
 </body>
